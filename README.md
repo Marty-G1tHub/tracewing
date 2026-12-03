@@ -57,9 +57,11 @@ scripts/release.sh      检查版本号、跑 gofmt / vet / test、交叉编译�
 tests/netns_route.sh    在 Linux 网络命名空间里搭假骨干网，端到端验证回程逐跳与判定；不需要真 root
 tools/genprefixes.py    从 RIPEstat 重新生成 internal/route/prefixes.json；运行时不使用
 winres/                 Windows 图标与版本资源（go-winres 生成 rsrc_windows_*.syso）
-docs/                   deploy-agent.md（agent 部署细节）、how-it-works.md（协议与判定规则）
+docs/                   how-it-works.md（协议与判定规则）、deploy-agent.md（agent 部署）、design-decisions.md（选型与研究结论）、roadmap.md（未验证项与待办）
 AGENTS.md  SECURITY.md  NOTICE  LICENSE
 ```
+
+接手本仓库时先读 `AGENTS.md`（冷启动顺序与发版流程），再按需查阅 `docs/` 与 `SECURITY.md` / `NOTICE`。
 
 ## 4. 快速上手
 
