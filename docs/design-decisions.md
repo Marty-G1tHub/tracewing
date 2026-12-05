@@ -4,7 +4,7 @@
 
 ## 国内宽带测速与端点选型
 
-内置端点在 `internal/engine/endpoints.go` 的 `BuiltinEndpoints()`：每条含 `id` / `label` / `region`（`cn` 或 `global`，自定义区域名也可）/ `dir`（`down` 或 `up`）/ `url`（下载 URL 可含 `{bytes}`）/ `range`（是否用 HTTP Range）/ 可选 `note`。同一 `(区域, 方向)` 按表中顺序探测，**选用第一个可用的**；失效或被拦截的自动跳过。
+内置端点在 `internal/engine/endpoints.go` 的 `BuiltinEndpoints()`：每条含 `id` / `label` / `region`（`cn` 或 `global`，自定义区域名也可）/ `dir`（`down` 或 `up`）/ `url`（下载 URL 可含 `{bytes}`）/ `range`（是否用 HTTP Range）/ 可选 `note`。同一 `(区域, 方向)` 按表中顺序探测（单次探测超时 8 秒），**选用第一个可用的**；失效或被拦截的自动跳过。
 
 数据目录里的 `endpoints.json`（Endpoint 数组）会**整体替换**内置表，而不是与内置表合并。文件不存在、为空或无法解析时回退内置表（解析失败时仍用内置表，并返回错误供调用方感知）。要改源，放这个文件即可，不必改代码。
 
@@ -18,6 +18,8 @@
 每条内置端点的 `Note` 写了当时的验证情况。**所有源都可能失效或被限速**。国内上行目前是上海电信的 Ookla 兼容节点，代码注释写明：**未在中国网络内验证**上行。境外源为 Cloudflare / OVH / CacheFly 等公共测速文件。
 
 测速本身用多条并发 TCP 连接跑 HTTP 下载 / 上传（界面默认 4 流，允许 1–16）。只统计预热之后的稳态窗口：`internal/engine/meter.go` 的 `Window` 在 `[warm, end]` 内按累计字节算 Mbps，窗口不足 0.5 秒视为无效。宽带档位见 `BBProfile`：`quick` 为 1 轮 × 8 秒、预热 1.5 秒；默认 `standard` 为 3 轮 × 10 秒、预热 2 秒。多轮只对成功且 Mbps>0 的轮次取最小 / 中位 / 最大（`judge.SummarizeRounds`），避免把失败记成 0。这样做是为了去掉慢启动和瞬时尖峰，让结果接近可持续吞吐，而不是单次峰值。
+
+VPS 测速的服务端资源采样（`/v1/res`）按吞吐分组分段采集再按时长加权合并（内存取最低值），而不是拉一条长达 4 分钟的单一静音连接，既避免经 NAT / 代理的空闲连接超时断开，也避免提前失败或最后一组结束后的尾部干等。诊断树中，`EXPECTED_LOCAL_UPLINK_LIMIT`（正向吃满本地上行上限）放在反向单流受限与晚高峰拥塞之后判定，避免正向打满掩盖下行故障。
 
 客户端侧做不了、容易被误认为是 VPS 故障的情况，统一用前缀 `本机限制（不是 VPS 的问题）：`（`internal/engine/route.go` 的 `clientSide`），例如：服务器地址不是公网 IPv4、本机无法发 ICMP、本机只有非特权 ICMP 因而不能逐跳。TUN / Fake-IP 等环境说明同样写明是客户端限制，避免误判。
 
@@ -49,12 +51,12 @@ agent 只能探测 12 个固定国内目标（三家运营商 × 北京 / 上海
 
 `internal/route/prefixes.json` 由 `tools/genprefixes.py` 从 RIPEstat 的 `announced-prefixes` 生成，同一 ASN 的子前缀已合并以缩小体积；另手工补入 `59.43.0.0/16`（AS4809，CN2 骨干内部地址）。该前缀不在 BGP 里公告，RIPEstat 查不到，但出现在真实路径上，是区分 CN2 的关键证据。
 
-判定只依据路径上出现过的骨干 ASN 及其先后顺序，目标自身地址不计入证据。每条结论必须带：
+判定区分核心骨干段（`59.43.0.0/16`、`202.97.0.0/16`、`219.158.0.0/16`）与普通省网/城域接入段，结合去程 / 回程方向以及目标运营商上下文，只依据路径上出现过的骨干 ASN 及其先后顺序，目标自身地址不计入证据。每条结论必须带：
 
 - `confidence`：`sure`（证据明确且无矛盾）、`mixed`（多种骨干同时出现或顺序不典型）、`unknown`（没有可识别骨干，或探测不完整）；
 - `evidence[]`：哪一跳、哪个 IP、属于哪个 ASN。
 
-向用户转述时必须原样给出这两项，**不要把 `unknown` 说成线路差**。CN2 GIA / GT 是行业经验规则，不是运营商官方标注：「先出现 AS4134 再进 AS4809」倾向 GT；「只有 AS4809」倾向 GIA；「进 CN2 之后才出现 AS4134」仍按 GIA 但降为 `mixed`。完整匹配表见 `docs/how-it-works.md` 与 `internal/route/classify.go`。
+向用户转述时必须原样给出这两项，**不要把 `unknown` 说成线路差**。CN2 GIA / GT 是行业经验规则，不是运营商官方标注：回程中先 `59.43` 入国门后再走 `202.97`（163 核心骨干）属于半程 CN2（GT）；去程中先 `202.97` 再进 `59.43` 倾向 GT；仅有 `59.43`（含普通省网接入或回程末段转交目标运营商网络）倾向 GIA。完整匹配表见 `docs/how-it-works.md` 与 `internal/route/classify.go`。
 
 本机存在 TUN / Fake-IP 时：本机发出的去程可能被代理软件接管，结果不可信；回程 12 条在服务器上探测，不受影响；`client_return` 测的是代理出口，可能无法确定。系统代理只影响 HTTP，ICMP 去程不走代理；若访问 agent 时走了代理，agent 看到的「出口 IP」会是代理出口。
 
@@ -63,6 +65,8 @@ agent 只能探测 12 个固定国内目标（三家运营商 × 北京 / 上海
 设计目标：即使令牌泄露，也不能被用来攻击第三方或控制这台机器。agent 不执行命令、不读写用户文件、不回传判定。
 
 认证是无状态 HMAC-SHA256 挑战应答：`GET /v1/challenge` 无需令牌，返回 nonce（自带签名与时间戳）和 `version`；随后请求带 `Authorization: TW <nonce> HMAC-SHA256(token, "p|"+nonce)`。令牌从不在网络上发送；校验失败延迟 300 ms。`Client.Login` 只要求能解析出非空 nonce，**不强校验**返回的版本号必须与客户端一致，因此只要鉴权与路径兼容，不同版本的客户端和 agent 可以互连；版本信息主要用于 `/v1/info` 展示。传输是明文 HTTP，路径数据可见。
+
+UDP 9527 的安全闭环：`typHello` 仅回显 21 字节固定包头（消除大包盲反射）；会话表硬上限 256 条并按最旧活跃时间淘汰（消除未鉴权泛洪 OOM）；`/v1/udp/down` 与 `/v1/udp/stat` 强制校验 UDP 来源 IP 与已鉴权 HTTP 请求的 TCP 来源 IP 一致，且限制 UDP 下行并发 1、速率 ≤ 2000 Mbps、时长 ≤ 30 秒，确保即使令牌泄露也无法被驱使向第三方发包。
 
 `install.sh` 以非特权系统用户 `tracewing`（nologin、无家目录）运行，仅授予 `CAP_NET_RAW`。systemd 单元还包括：`NoNewPrivileges`、`ProtectSystem=strict`、`ProtectHome`、`PrivateTmp` / `PrivateDevices`、`RestrictAddressFamilies=AF_INET AF_INET6`、`SystemCallFilter=@system-service`（并排除 `@privileged` / `@resources`）、`MemoryDenyWriteExecute`、`MemoryMax=192M` 等。令牌文件为 `0640 root:tracewing`。上述加固项已在 Ubuntu 24.04 x86_64 实机验证可用。arm64 与非 systemd 发行版尚未做生产实测，见 `docs/roadmap.md`。
 

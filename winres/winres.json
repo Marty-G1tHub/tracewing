@@ -5,7 +5,7 @@
   "RT_MANIFEST": {
     "#1": {
       "0409": {
-        "identity": { "name": "Tracewing", "version": "0.1.0.0" },
+        "identity": { "name": "Tracewing", "version": "0.2.0.0" },
         "description": "Tracewing",
         "minimum-os": "win10",
         "execution-level": "as invoker",
@@ -27,13 +27,13 @@
   "RT_VERSION": {
     "#1": {
       "0000": {
-        "fixed": { "file_version": "0.1.0.0", "product_version": "0.1.0.0" },
+        "fixed": { "file_version": "0.2.0.0", "product_version": "0.2.0.0" },
         "info": {
           "0409": {
             "FileDescription": "迹翼 Tracewing",
             "ProductName": "Tracewing",
-            "ProductVersion": "0.1.0",
-            "FileVersion": "0.1.0.0",
+            "ProductVersion": "0.2.0",
+            "FileVersion": "0.2.0.0",
             "OriginalFilename": "tracewing.exe",
             "LegalCopyright": "MIT License"
           }
