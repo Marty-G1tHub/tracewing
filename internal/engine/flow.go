@@ -177,7 +177,7 @@ func streamLoop(ctx context.Context, sp FlowSpec, idx int, cnt *countMeter) erro
 			n, err = oneDownload(ctx, sp, off, buf, cnt)
 			if sp.Range && sp.TotalSize > 0 {
 				off += sp.Chunk
-				if off+sp.Chunk > sp.TotalSize {
+				if off >= sp.TotalSize {
 					off = 0
 				}
 			} else {
@@ -215,7 +215,11 @@ func oneDownload(ctx context.Context, sp FlowSpec, off int64, buf []byte, cnt *c
 		return 0, err
 	}
 	if sp.Range {
-		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, off+sp.Chunk-1))
+		end := off + sp.Chunk - 1
+		if sp.TotalSize > 0 && end >= sp.TotalSize {
+			end = sp.TotalSize - 1
+		}
+		req.Header.Set("Range", fmt.Sprintf("bytes=%d-%d", off, end))
 	}
 	req.Header.Set("Accept-Encoding", "identity")
 	req.Header.Set("User-Agent", UserAgent)
@@ -277,8 +281,9 @@ type ProbeResult struct {
 }
 
 // Probe 下载端点：取前 1 MiB（或 {bytes}=1.5MB）；≥200000 字节算可用。上传端点：POST 1 MiB，200/204 算可用。
+// 单次探测限时 8 秒，避免坏源或被限速节点长时间阻塞候选表切换。
 func Probe(ctx context.Context, c *http.Client, ep Endpoint) ProbeResult {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
 	var res ProbeResult
 	if ep.Dir == "up" {

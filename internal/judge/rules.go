@@ -266,7 +266,8 @@ func DropVsBaseline(b *model.Baseline, med map[string]*float64) (map[string]floa
 
 var keyName = map[string]string{"fwd1": "正向单流", "rev1": "反向单流", "fwd4": "正向4流", "rev4": "反向4流"}
 
-// Diagnose 启发式诊断，优先级自上而下（宿主超卖→内存→CPU→本地上行上限→反向单流限制→线路拥塞→健康→部分/证据不足/失败）。
+// Diagnose 启发式诊断，优先级自上而下（宿主超卖→内存→CPU→反向单流限制→线路拥塞→本地上行上限→健康→部分/证据不足/失败）。
+// 注意：正向吃满本地上行上限不能掩盖反向（下行）单流受限或晚高峰拥塞，因此仅在未触发线路/反向异常后才输出 EXPECTED_LOCAL_UPLINK_LIMIT。
 // 阈值是经验值，未二次复核；LIKELY_PROTOCOL_SPECIFIC 需要协议 A/B 对照，本程序不产生。
 func Diagnose(in DiagIn) model.Diagnosis {
 	d := model.Diagnosis{Confidence: "low", Evidence: []string{}, CounterEvidence: []string{}}
@@ -311,14 +312,16 @@ func Diagnose(in DiagIn) model.Diagnosis {
 	} else {
 		d.Limitations = append(d.Limitations, "没有服务器资源数据（仅“自带服务端”模式可采集），未评估宿主超卖 / 内存 / CPU 瓶颈。")
 	}
-	if u := ForwardUtil(in.Med, in.UploadCap); u != nil && *u >= th.UtilLimit {
-		d.Code, d.Confidence = "EXPECTED_LOCAL_UPLINK_LIMIT", "medium"
-		d.Evidence = append(d.Evidence, fmt.Sprintf("正向最好中位占你填写的上行上限 %.0f%%（≥%.0f%%）：更像已到本地上行上限。", *u*100, th.UtilLimit*100))
-		return d
-	}
+
+	u := ForwardUtil(in.Med, in.UploadCap)
+	uplinkLimited := u != nil && *u >= th.UtilLimit
+
 	if g := ReverseGainOf(in.Med); g != nil && *g >= th.GainStrong {
 		d.Code, d.Confidence = "LIKELY_REVERSE_SINGLE_FLOW_LIMITATION", "medium"
 		d.Evidence = append(d.Evidence, fmt.Sprintf("反向 4 流是单流的 %.2f 倍（≥%.2f）。", *g, th.GainStrong))
+		if uplinkLimited {
+			d.CounterEvidence = append(d.CounterEvidence, fmt.Sprintf("正向最好中位已占本地上行上限 %.0f%%，但反向（下行）存在明显单流受限。", *u*100))
+		}
 		d.Limitations = append(d.Limitations, "单看多流增益不能断言根因（可能是单连接拥塞窗口、每流整形、代理/封装行为等）。")
 		return d
 	}
@@ -330,6 +333,14 @@ func Diagnose(in DiagIn) model.Diagnosis {
 		}
 		sort.Strings(d.Evidence)
 		d.Evidence = append([]string{fmt.Sprintf("高峰时段，最大降幅 %.0f%% ≥ %.0f%%。", worst, th.PeakDropPct)}, d.Evidence...)
+		if uplinkLimited {
+			d.CounterEvidence = append(d.CounterEvidence, fmt.Sprintf("正向最好中位已占本地上行上限 %.0f%%，但晚高峰整体仍有明显回落。", *u*100))
+		}
+		return d
+	}
+	if uplinkLimited {
+		d.Code, d.Confidence = "EXPECTED_LOCAL_UPLINK_LIMIT", "medium"
+		d.Evidence = append(d.Evidence, fmt.Sprintf("正向最好中位占你填写的上行上限 %.0f%%（≥%.0f%%）：更像已到本地上行上限，且反向未见明显单流受限或高峰拥塞。", *u*100, th.UtilLimit*100))
 		return d
 	}
 	if in.Baseline == nil {
