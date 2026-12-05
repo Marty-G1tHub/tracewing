@@ -49,7 +49,7 @@ func main() {
 		fmt.Println("tracewing", version)
 		return
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, stop := signal.NotifyContext(context.Background(), shutdownSignals()...)
 	defer stop()
 
 	if *routeCheck != "" {
@@ -86,7 +86,7 @@ func main() {
 	if idleFor <= 0 {
 		idleFor = 100 * 365 * 24 * time.Hour
 	}
-	app.Quit = cancel
+	app.SetQuit(cancel)
 	app.SetMode("browser", "")
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- app.Serve(ctx, ln, idleFor) }() // 窗口模式下 Serve 忽略 idle：关窗才退出
@@ -99,13 +99,13 @@ func main() {
 	notice := ""
 	if !*useBrowser && runtime.GOOS == "windows" {
 		if windowAvailable() {
-			app.Quit = func() { cancel(); closeWindow() }
+			app.SetQuit(func() { cancel(); closeWindow() })
 			app.SetMode("window", "")
 			if openWindow(url) {
 				cancel() // 窗口已关闭：退出
 				return
 			}
-			app.Quit = cancel
+			app.SetQuit(cancel)
 			notice = "WebView2 窗口创建失败，已改用默认浏览器打开。"
 		} else {
 			notice = "未检测到 Microsoft Edge WebView2 运行时，已改用默认浏览器打开。（安装运行时后即可使用独立窗口）"

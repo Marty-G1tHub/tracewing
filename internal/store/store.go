@@ -24,7 +24,7 @@ type Store struct {
 // Entry 是索引里的一行。
 type Entry struct {
 	ID       string             `json:"id"`
-	Kind     string             `json:"kind"` // broadband | testip | vps
+	Kind     string             `json:"kind"` // broadband | testip | vps | route
 	At       string             `json:"at"`
 	Title    string             `json:"title"`    // 列表标题
 	Headline string             `json:"headline"` // 一句话结果
@@ -60,6 +60,14 @@ func writable(d string) bool {
 	}
 	os.Remove(f)
 	return true
+}
+
+func writeAtomic(path string, data []byte, perm os.FileMode) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, perm); err != nil {
+		return err
+	}
+	return os.Rename(tmp, path)
 }
 
 func Open(dir string) (*Store, error) {
@@ -119,10 +127,7 @@ func (s *Store) Save(e Entry, summary any, reportHTML []byte) error {
 	return err
 }
 
-// List 返回全部索引（新的在前）。已被手工删除文件夹的条目会被过滤。
-func (s *Store) List() []Entry {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) listLocked() []Entry {
 	f, err := os.Open(filepath.Join(s.Dir, "history.jsonl"))
 	if err != nil {
 		return []Entry{}
@@ -141,6 +146,13 @@ func (s *Store) List() []Entry {
 	}
 	sort.SliceStable(out, func(i, j int) bool { return out[i].At > out[j].At })
 	return out
+}
+
+// List 返回全部索引（新的在前）。已被手工删除文件夹的条目会被过滤。
+func (s *Store) List() []Entry {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.listLocked()
 }
 
 func (s *Store) Summary(id string) ([]byte, error) {
@@ -169,30 +181,29 @@ func (s *Store) ReportPath(id string) (string, error) {
 	return p, nil
 }
 
-// Delete 删除一次记录并重写索引。
+// Delete 删除一次记录并持锁原子重写索引。
 func (s *Store) Delete(id string) error {
 	if !ValidID(id) {
 		return errors.New("bad id")
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if err := os.RemoveAll(s.runDir(id)); err != nil {
 		return err
 	}
-	// 索引按“文件夹是否存在”过滤，无需重写；compact 时再落盘
-	s.compact()
+	s.compactLocked()
 	return nil
 }
 
-func (s *Store) compact() {
-	es := s.List()
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *Store) compactLocked() {
+	es := s.listLocked()
 	var sb strings.Builder
 	for i := len(es) - 1; i >= 0; i-- {
 		b, _ := json.Marshal(es[i])
 		sb.Write(b)
 		sb.WriteByte('\n')
 	}
-	_ = os.WriteFile(filepath.Join(s.Dir, "history.jsonl"), []byte(sb.String()), 0o644)
+	_ = writeAtomic(filepath.Join(s.Dir, "history.jsonl"), []byte(sb.String()), 0o644)
 }
 
 // VPSHistory 同一服务器、同一来源的历史吞吐记录，供基线使用。
@@ -208,6 +219,8 @@ func (s *Store) VPSHistory(server, source string) []judge.HistRec {
 
 // Config 是用户上次的表单（不含令牌）。原样 JSON 存取。
 func (s *Store) LoadConfig() json.RawMessage {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	b, err := os.ReadFile(filepath.Join(s.Dir, "config.json"))
 	if err != nil || !json.Valid(b) {
 		return json.RawMessage("{}")
@@ -219,5 +232,7 @@ func (s *Store) SaveConfig(b []byte) error {
 	if !json.Valid(b) || len(b) > 64<<10 {
 		return errors.New("bad config")
 	}
-	return os.WriteFile(filepath.Join(s.Dir, "config.json"), b, 0o644)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return writeAtomic(filepath.Join(s.Dir, "config.json"), b, 0o644)
 }
