@@ -97,13 +97,16 @@ func TestRouteGate(t *testing.T) {
 		}
 		rel = append(rel, r)
 	}
-	if r, _ := g.take(now); r != nil {
-		t.Fatal("并发上限应生效")
+	// 并发满时被拒绝多次，不应漏扣令牌桶
+	for i := 0; i < 10; i++ {
+		if r, _ := g.take(now); r != nil {
+			t.Fatal("并发上限应生效")
+		}
 	}
 	for _, r := range rel {
 		r()
 	}
-	// 令牌桶：burst 次之后耗尽，过一段时间后补充
+	// 令牌桶：应精准剩余 routeBurst - routeParallel 个令牌
 	n := 0
 	for i := 0; i < 100; i++ {
 		if r, _ := g.take(now); r != nil {
@@ -111,8 +114,8 @@ func TestRouteGate(t *testing.T) {
 			n++
 		}
 	}
-	if n >= routeBurst || n < routeBurst-routeParallel-1 {
-		t.Fatalf("令牌桶放行数不合理：%d", n)
+	if n != routeBurst-routeParallel {
+		t.Fatalf("并发拒绝不应漏扣令牌：期望剩余 %d，实际放行 %d", routeBurst-routeParallel, n)
 	}
 	if r, _ := g.take(now.Add(10 * time.Second)); r == nil {
 		t.Fatal("10 秒后应补充出令牌")

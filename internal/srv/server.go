@@ -17,6 +17,11 @@ import (
 	"github.com/Marty-G1tHub/tracewing/internal/ping"
 )
 
+const (
+	maxDownConcurrent = 32 // 足够 16 流测速并发并留余量，防止并发洪流耗尽资源
+	maxResConcurrent  = 4  // 防止长阻塞资源采样占满 goroutine
+)
+
 // Server 是自建测速服务端。
 type Server struct {
 	Token   string
@@ -26,6 +31,17 @@ type Server struct {
 
 	routeOnce sync.Once
 	gate      *routeGate
+
+	limitOnce sync.Once
+	downSem   chan struct{}
+	resSem    chan struct{}
+}
+
+func (s *Server) initLimits() {
+	s.limitOnce.Do(func() {
+		s.downSem = make(chan struct{}, maxDownConcurrent)
+		s.resSem = make(chan struct{}, maxResConcurrent)
+	})
 }
 
 var randBlk = func() []byte {
@@ -36,6 +52,7 @@ var randBlk = func() []byte {
 
 // Handler 返回 HTTP 处理器。UDP 部分由 ServeUDP 单独启动。
 func (s *Server) Handler() http.Handler {
+	s.initLimits()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/challenge", func(w http.ResponseWriter, r *http.Request) {
 		js(w, map[string]string{"nonce": NewNonce(s.Token, time.Now()), "version": Version})
@@ -75,6 +92,15 @@ func (s *Server) info(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) down(w http.ResponseWriter, r *http.Request) {
+	s.initLimits()
+	select {
+	case s.downSem <- struct{}{}:
+		defer func() { <-s.downSem }()
+	default:
+		w.Header().Set("Retry-After", "2")
+		http.Error(w, "同时进行的下载流太多，稍后再试", http.StatusTooManyRequests)
+		return
+	}
 	n, _ := strconv.ParseInt(r.URL.Query().Get("bytes"), 10, 64)
 	if n <= 0 || n > 1<<34 {
 		n = 32 << 20
@@ -82,6 +108,9 @@ func (s *Server) down(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.Header().Set("Content-Length", strconv.FormatInt(n, 10))
 	for n > 0 {
+		if r.Context().Err() != nil {
+			return
+		}
 		k := int64(len(randBlk))
 		if k > n {
 			k = n
@@ -99,6 +128,15 @@ func (s *Server) up(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) res(w http.ResponseWriter, r *http.Request) {
+	s.initLimits()
+	select {
+	case s.resSem <- struct{}{}:
+		defer func() { <-s.resSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "同时进行的资源采样太多，稍后再试", http.StatusTooManyRequests)
+		return
+	}
 	sec, _ := strconv.ParseFloat(r.URL.Query().Get("sec"), 64)
 	if sec <= 0 || sec > 600 {
 		sec = 10
@@ -127,7 +165,11 @@ func (s *Server) Serve(ctx context.Context, ln net.Listener) error {
 		go s.udp.loop()
 		defer pc.Close()
 	}
-	hs := &http.Server{Handler: s.Handler()}
+	hs := &http.Server{
+		Handler:           s.Handler(),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	go func() { <-ctx.Done(); hs.Close() }()
 	if err := hs.Serve(ln); err != nil && err != http.ErrServerClosed {
 		return err
