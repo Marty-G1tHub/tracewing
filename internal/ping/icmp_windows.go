@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/binary"
 	"net"
+	"runtime"
 	"syscall"
 	"time"
 	"unsafe"
@@ -20,11 +21,11 @@ var (
 )
 
 const (
-	ipSuccess        = 0
-	ipTTLExpired     = 11013
-	ipTimedOut       = 11010
-	ipDestNetUnreach = 11002
-	ipReqTimedOut    = 11010
+	ipSuccess         = 0
+	ipDestNetUnreach  = 11002
+	ipTimedOut        = 11010
+	ipTTLExpired      = 11013
+	ipTTLExpiredReasm = 11014
 )
 
 type ipOptionInfo struct {
@@ -73,27 +74,48 @@ func (winICMP) Ping(ctx context.Context, dst net.IP, ttl int, timeout time.Durat
 		ms = 1
 	}
 	t0 := time.Now()
-	n, _, _ := pIcmpSendEcho.Call(h, uintptr(addr),
+	n, _, lastErr := pIcmpSendEcho.Call(h, uintptr(addr),
 		uintptr(unsafe.Pointer(&payload[0])), uintptr(len(payload)),
 		uintptr(unsafe.Pointer(opt)),
 		uintptr(unsafe.Pointer(&buf[0])), uintptr(len(buf)), uintptr(ms))
+	runtime.KeepAlive(payload)
+	runtime.KeepAlive(opt)
+	runtime.KeepAlive(buf)
 	rtt := time.Since(t0)
-	if n == 0 {
-		// 无回应：ICMP_ECHO_REPLY 可能仍写了状态；超时是最常见情形
-		return Reply{Kind: Timeout}
-	}
+
 	// ICMP_ECHO_REPLY: Address u32 @0, Status u32 @4
+	// 注意：在收到中间路由器的 TTL 超时（11013）或目的不可达（11002–11005）时，
+	// 许多 Windows 版本上 IcmpSendEcho 返回 n == 0，但仍在 buf 中写入了路由器地址与状态码，
+	// 或通过 GetLastError 返回错误码；不能直接把 n == 0 一概吞成 Timeout。
 	from := net.IPv4(buf[0], buf[1], buf[2], buf[3])
+	hasFrom := buf[0]|buf[1]|buf[2]|buf[3] != 0
 	status := binary.LittleEndian.Uint32(buf[4:8])
+	if n == 0 {
+		if status == 0 {
+			if errno, ok := lastErr.(syscall.Errno); ok {
+				status = uint32(errno)
+			}
+		}
+		if hasFrom && (status == ipTTLExpired || status == ipTTLExpiredReasm) {
+			return Reply{Kind: Expired, RTT: rtt, From: from}
+		}
+		if hasFrom && status >= ipDestNetUnreach && status <= 11005 {
+			return Reply{Kind: Unreach, RTT: rtt, From: from}
+		}
+		if status == 0 || status == ipTimedOut {
+			return Reply{Kind: Timeout}
+		}
+		return Reply{Kind: Error, Err: "ICMP status " + itoa(int(status))}
+	}
 	switch status {
 	case ipSuccess:
 		return Reply{Kind: Echo, RTT: rtt, From: from}
-	case ipTTLExpired:
+	case ipTTLExpired, ipTTLExpiredReasm:
 		return Reply{Kind: Expired, RTT: rtt, From: from}
 	case ipTimedOut:
 		return Reply{Kind: Timeout}
 	default:
-		if status >= 11002 && status <= 11005 {
+		if status >= ipDestNetUnreach && status <= 11005 {
 			return Reply{Kind: Unreach, RTT: rtt, From: from}
 		}
 		return Reply{Kind: Error, Err: "ICMP status " + itoa(int(status))}
