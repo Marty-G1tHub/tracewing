@@ -68,6 +68,22 @@ func (a *App) SetMode(mode, notice string) {
 	a.mu.Unlock()
 }
 
+// SetQuit 线程安全地更新退出回调。
+func (a *App) SetQuit(fn func()) {
+	a.mu.Lock()
+	a.Quit = fn
+	a.mu.Unlock()
+}
+
+func (a *App) triggerQuit() {
+	a.mu.Lock()
+	fn := a.Quit
+	a.mu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
 // Serve 阻塞直到 ctx 结束；空闲 idle 时间无请求且没有任务在跑则调用 Quit。
 func (a *App) Serve(ctx context.Context, ln net.Listener, idle time.Duration) error {
 	hs := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second}
@@ -82,9 +98,10 @@ func (a *App) Serve(ctx context.Context, ln net.Listener, idle time.Duration) er
 			time.Sleep(10 * time.Second)
 			a.mu.Lock()
 			quiet := a.mode != "window" && time.Since(a.last) > idle && (a.job == nil || !a.job.running())
+			quitFn := a.Quit
 			a.mu.Unlock()
-			if quiet && a.Quit != nil {
-				a.Quit()
+			if quiet && quitFn != nil {
+				quitFn()
 				return
 			}
 		}
@@ -234,9 +251,7 @@ func (a *App) Handler() http.Handler {
 	}))
 	mux.HandleFunc("/api/quit", a.post(func(w http.ResponseWriter, r *http.Request) {
 		jsonOut(w, 200, map[string]bool{"ok": true})
-		if a.Quit != nil {
-			go func() { time.Sleep(200 * time.Millisecond); a.Quit() }()
-		}
+		go func() { time.Sleep(200 * time.Millisecond); a.triggerQuit() }()
 	}))
 	return mux
 }

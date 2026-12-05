@@ -57,6 +57,11 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 	addNote := func(l, c, t string) { out.Notes = append(out.Notes, model.Note{Level: l, Code: c, Text: t}) }
 
 	tg := resolveVPS(ctx, p, in, eps, sink, out)
+	if tg.cli != nil && tg.cli.HTTP != nil {
+		defer tg.cli.HTTP.CloseIdleConnections()
+	} else if tg.hc != nil {
+		defer tg.hc.CloseIdleConnections()
+	}
 	if tg.err != "" {
 		addNote("bad", "TARGET", tg.err)
 		out.Diagnosis = judge.Diagnose(judge.DiagIn{Med: map[string]*float64{}, Th: in.Th})
@@ -85,25 +90,15 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 		out.Echo = &e
 	}
 
-	// 2) 吞吐：4 组 × rounds；服务端模式并行采样资源
+	// 2) 吞吐：4 组 × rounds；服务端模式按组分段采样资源（避免单次长静音断连及尾部干等）
 	groups := []struct {
 		key, dir string
 		streams  int
 	}{{"fwd1", "up", 1}, {"rev1", "down", 1}, {"fwd4", "up", 4}, {"rev4", "down", 4}}
-	totalSec := len(groups)*prm.Rounds*(prm.DurationS+prm.GapS) + 4
-	var resWG sync.WaitGroup
-	var resv *model.Resources
-	if tg.cli != nil {
-		resWG.Add(1)
-		go func() {
-			defer resWG.Done()
-			if r, err := tg.cli.Resources(ctx, time.Duration(totalSec)*time.Second); err == nil {
-				resv = r
-			} else {
-				resv = &model.Resources{Note: "资源采样失败：" + err.Error()}
-			}
-		}()
-	}
+	var (
+		resSamples []*model.Resources
+		lastResErr string
+	)
 	med := map[string]*float64{}
 	for _, g := range groups {
 		if ctx.Err() != nil {
@@ -130,6 +125,34 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 		if prm.DurationS <= 8 {
 			spec.Warmup = 1500 * time.Millisecond
 		}
+
+		// 本组预计运行时长（不再多算末轮之后并不存在的 GapS）；取略短 1s 确保本组测完时采样已就绪
+		var (
+			grpRes   *model.Resources
+			grpErr   error
+			grpResWG sync.WaitGroup
+			resDone  chan struct{}
+		)
+		resCtx, resCancel := context.WithCancel(ctx)
+		if tg.cli != nil {
+			groupSec := prm.Rounds * prm.DurationS
+			if prm.Rounds > 1 {
+				groupSec += (prm.Rounds - 1) * prm.GapS
+			}
+			if groupSec > 2 {
+				groupSec--
+			} else if groupSec < 1 {
+				groupSec = 1
+			}
+			resDone = make(chan struct{})
+			grpResWG.Add(1)
+			go func(sec int) {
+				defer grpResWG.Done()
+				defer close(resDone)
+				grpRes, grpErr = tg.cli.Resources(resCtx, time.Duration(sec)*time.Second)
+			}(groupSec)
+		}
+
 		for n := 1; n <= prm.Rounds && ctx.Err() == nil; n++ {
 			sink.Status(fmt.Sprintf("吞吐 %s：%s %d 流，第 %d/%d 轮", keyCN(g.key), map[string]string{"up": "本机→服务器", "down": "服务器→本机"}[g.dir], g.streams, n, prm.Rounds))
 			r := RunFlow(ctx, spec, sink)
@@ -139,6 +162,27 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 				sleep(ctx, time.Duration(prm.GapS)*time.Second)
 			}
 		}
+
+		if tg.cli != nil {
+			// 等待分段采样自然完成（最多宽限 2 秒，不因本组提前失败而尾部干等）
+			select {
+			case <-resDone:
+			case <-time.After(2 * time.Second):
+				resCancel()
+			case <-ctx.Done():
+				resCancel()
+			}
+			grpResWG.Wait()
+			resCancel()
+			if grpErr == nil && grpRes != nil {
+				resSamples = append(resSamples, grpRes)
+			} else if grpErr != nil && ctx.Err() == nil {
+				lastResErr = grpErr.Error()
+			}
+		} else {
+			resCancel()
+		}
+
 		t.Min, t.Median, t.Max = judge.SummarizeRounds(t.Rounds)
 		if t.Median == nil {
 			t.Error = "所有轮次均失败"
@@ -159,8 +203,9 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 		}
 		addNote("info", "UDP_ROUTE", "UDP 不经 HTTP/SOCKS 代理，只走系统路由；TUN 环境下它走的是 TUN。")
 	}
-	resWG.Wait()
-	out.Resources = resv
+	if tg.cli != nil {
+		out.Resources = mergeResources(resSamples, lastResErr)
+	}
 
 	// 4) 判定
 	out.ReverseGain = judge.ReverseGainOf(med)
@@ -179,6 +224,69 @@ func RunVPS(ctx context.Context, p *netx.Path, in VPSIn, eps []Endpoint, env *mo
 	out.Status = judge.StatusOf(med)
 	if env != nil && (env.TUN || env.FakeIP) {
 		out.Diagnosis.Limitations = append(out.Diagnosis.Limitations, "本机处于 TUN/Fake-IP 环境：吞吐代表“经代理软件”的路径，诊断可能把代理的限制误当成线路问题。")
+	}
+	return out
+}
+
+// mergeResources 将各吞吐分组期间的分段资源采样按时长加权合并（内存取最低可用值）。
+func mergeResources(samples []*model.Resources, lastErr string) *model.Resources {
+	var (
+		totSec, stealW, idleW, busyW float64
+		stealSec, idleSec, busySec   float64
+		minMem                       = 101.0
+		haveMem                      bool
+		fallbackNote                 string
+	)
+	for _, r := range samples {
+		if r == nil {
+			continue
+		}
+		if !r.Available || r.Seconds <= 0 {
+			if fallbackNote == "" && r.Note != "" {
+				fallbackNote = r.Note
+			}
+			continue
+		}
+		w := r.Seconds
+		totSec += w
+		if r.StealPct != nil {
+			stealW += *r.StealPct * w
+			stealSec += w
+		}
+		if r.IdlePct != nil {
+			idleW += *r.IdlePct * w
+			idleSec += w
+		}
+		if r.BusyPct != nil {
+			busyW += *r.BusyPct * w
+			busySec += w
+		}
+		if r.MemAvailPct != nil && *r.MemAvailPct < minMem {
+			minMem = *r.MemAvailPct
+			haveMem = true
+		}
+	}
+	if totSec <= 0 {
+		if fallbackNote != "" {
+			return &model.Resources{Note: fallbackNote}
+		}
+		if lastErr != "" {
+			return &model.Resources{Note: "资源采样失败：" + lastErr}
+		}
+		return nil
+	}
+	out := &model.Resources{Available: true, Seconds: judge.Round1(totSec)}
+	if stealSec > 0 {
+		out.StealPct = judge.Ptr(judge.Round1(stealW / stealSec))
+	}
+	if idleSec > 0 {
+		out.IdlePct = judge.Ptr(judge.Round1(idleW / idleSec))
+	}
+	if busySec > 0 {
+		out.BusyPct = judge.Ptr(judge.Round1(busyW / busySec))
+	}
+	if haveMem {
+		out.MemAvailPct = judge.Ptr(judge.Round1(minMem))
 	}
 	return out
 }

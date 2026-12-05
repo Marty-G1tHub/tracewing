@@ -27,7 +27,7 @@ func attachConsole() {
 }
 
 func fatal(msg string) {
-	t, _ := syscall.UTF16PtrFromString("测速")
+	t, _ := syscall.UTF16PtrFromString("迹翼 Tracewing")
 	m, _ := syscall.UTF16PtrFromString(msg)
 	pMsg.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x10)
 	os.Exit(1)
@@ -35,7 +35,7 @@ func fatal(msg string) {
 
 // notify 弹一个不阻塞主流程的提示框（在独立 goroutine 里调用）。
 func notify(msg string) {
-	t, _ := syscall.UTF16PtrFromString("测速")
+	t, _ := syscall.UTF16PtrFromString("迹翼 Tracewing")
 	m, _ := syscall.UTF16PtrFromString(msg)
 	pMsg.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x40) // MB_ICONINFORMATION
 }

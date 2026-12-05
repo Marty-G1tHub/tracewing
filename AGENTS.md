@@ -16,12 +16,12 @@
 
 随后按任务读代码，不要跳过职责边界：
 
-- 入口：`main.go`（分发）、`cli.go`（`--route-check`）、`window_windows.go`（WebView2）。
+- 入口：`main.go`（分发）、`signals_*.go`（退出信号）、`cli.go`（`--route-check`）、`window_windows.go`（WebView2）。
 - 测量与判定：`internal/engine/`（只测量）、`internal/judge/`（纯函数统计 / 诊断）、`internal/route/`（探测、前缀表、判定）。
 - agent：`internal/srv/`（鉴权、接口、限速；不判定、不接受任意目标）。
 - 界面：`internal/ui/`（仅 `127.0.0.1`）、`internal/web/`（无构建步骤的静态文件与回归测试）。
 
-当前版本号以 `internal/srv/auth.go` 的 `Version` 为准（现为 `0.1.0`）。
+当前版本号以 `internal/srv/auth.go` 的 `Version` 为准（现为 `0.2.0`）。
 
 ## 核心不可破坏边界
 
@@ -35,9 +35,9 @@
 
 ## 部署（在 VPS 上，需要 root + systemd）
 ```sh
-curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/install.sh | sudo sh
+curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.2.0/install.sh | sudo sh
 ```
-- 幂等：重复运行会升级二进制并**沿用原令牌**；`--rotate-token` 换新令牌；`--port N`、`--bind IP`、`--no-route` 可选。
+- 幂等：重复运行会升级二进制并**沿用原令牌**；`--rotate-token` 换新令牌；`--port N`、`--bind IP`（IPv4）、`--no-route` 可选。
 - 令牌只在**首次安装**时打印一次，请从命令输出里取出并交给用户；之后只在 `/etc/tracewing/agent.env`（仅 root 与 tracewing 用户可读）。**不要把令牌写进日志、提交记录或公开渠道。**
 - 成功标志：命令退出码 0，且输出 “迹翼 agent … 已安装”。验证：`systemctl is-active tracewing`；`curl -s http://127.0.0.1:9527/v1/challenge`（应返回含 `nonce` 与 `version` 的 JSON；该接口无需令牌）。
 - 失败时：sha256 校验失败 → 不要绕过，报告给用户；`journalctl -u tracewing -n 50` 看服务日志；没有 systemd 的系统脚本只安装文件并打印手动运行命令。
@@ -54,7 +54,7 @@ curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/in
 - 令牌优先用环境变量，不要放进命令行参数（会出现在进程列表里）。
 
 ## 解读结果时请注意
-- `confidence`：`sure` 表示证据明确；`mixed` 表示证据矛盾或不典型（如 CN2 末段混有 163）；`unknown` 表示没有可识别的骨干地址或探测不完整——**不要把 unknown 当成“线路差”**。
+- `confidence`：`sure` 表示证据明确；`mixed` 表示证据矛盾或不典型（如 CN2 去程末段混有 163 骨干）；`unknown` 表示没有可识别的骨干地址或探测不完整——**不要把 unknown 当成“线路差”**。
 - CN2 GIA / GT 的区分是经验规则，不是运营商标注。必须把 `evidence` 一并转述给用户。
 - 本机有 TUN / Fake-IP 时去程不可信（`notes` 里有 `TUN`）；回程 12 条不受影响。`client_return`（回到调用方出口 IP）测的是代理出口，可能无法确定。
 - 回程目标是各地运营商的公开 DNS，不等于用户要访问的某个网站。

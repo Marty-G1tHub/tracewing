@@ -36,6 +36,7 @@ func regionLabel(r string) string {
 func RunBroadband(ctx context.Context, p *netx.Path, prm model.BBParams, eps []Endpoint, env *model.Env, sink Sink) []model.Group {
 	sink = sinkOr(sink)
 	client := p.Client()
+	defer client.CloseIdleConnections()
 	var groups []model.Group
 	for _, region := range prm.Regions {
 		g := model.Group{Region: region, Label: regionLabel(region)}

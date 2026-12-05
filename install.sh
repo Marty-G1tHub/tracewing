@@ -1,7 +1,7 @@
 #!/bin/sh
 # 迹翼 Tracewing agent 安装脚本（POSIX sh；需要 root；支持 systemd 的 Linux amd64 / arm64）
 #
-#   curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/install.sh | sudo sh
+#   curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.2.0/install.sh | sudo sh
 #   sudo sh install.sh uninstall
 #
 # 做了什么（全部可在下面读到，没有别的）：
@@ -13,15 +13,15 @@
 #
 # 可选参数 / 环境变量：
 #   --port N         监听端口（默认 9527，TCP+UDP）      TRACEWING_PORT
-#   --bind ADDR      监听地址（默认全部网卡）             TRACEWING_BIND
+#   --bind ADDR      监听地址（默认全部网卡，仅 IPv4）    TRACEWING_BIND
 #   --no-route       关闭回程探测，只当测速服务端          TRACEWING_NO_ROUTE=1
 #   --rotate-token   重新生成令牌（旧令牌立即失效）
-#   TRACEWING_VERSION   要安装的版本（默认 v0.1.0）
+#   TRACEWING_VERSION   要安装的版本（默认 v0.2.0）
 #   TRACEWING_BASE_URL  下载目录（默认本仓库该版本的 Release；仅用于镜像/测试）
 #   TRACEWING_PREFIX    安装到该目录下（测试用；设置后不创建用户、不调用 systemctl）
 set -eu
 
-VERSION="${TRACEWING_VERSION:-v0.1.0}"
+VERSION="${TRACEWING_VERSION:-v0.2.0}"
 REPO="Marty-G1tHub/tracewing"
 BASE_URL="${TRACEWING_BASE_URL:-https://github.com/$REPO/releases/download/$VERSION}"
 PREFIX="${TRACEWING_PREFIX:-}"
@@ -56,7 +56,10 @@ done
 
 case "$PORT" in ''|*[!0-9]*) die "端口必须是数字" ;; esac
 if [ "$PORT" -lt 1024 ] || [ "$PORT" -gt 65535 ]; then die "端口需在 1024–65535（服务以非特权用户运行，不绑定低端口）"; fi
-case "$BIND" in *[!0-9a-fA-F:.]*) die "--bind 只接受 IP 地址" ;; esac
+case "$BIND" in
+  *:*) die "--bind 暂仅支持 IPv4 地址（底层 ICMP / UDP 探测仅支持 IPv4）" ;;
+  *[!0-9.]*) die "--bind 只接受 IPv4 地址" ;;
+esac
 
 [ "$(id -u)" = 0 ] || die "需要 root（请在命令前加 sudo）"
 [ "$(uname -s)" = Linux ] || die "只支持 Linux"

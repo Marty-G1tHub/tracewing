@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/netip"
+	"sync"
 )
 
 //go:embed targets.json
@@ -25,24 +26,47 @@ type targetFile struct {
 	Targets []Target `json:"targets"`
 }
 
+var (
+	targetsOnce  sync.Once
+	targetsCache []Target
+	targetsVer   string
+)
+
+func loadTargets() {
+	targetsOnce.Do(func() {
+		var f targetFile
+		if err := json.Unmarshal(targetsJSON, &f); err != nil {
+			panic("targets.json 损坏：" + err.Error())
+		}
+		targetsCache, targetsVer = f.Targets, f.Version
+	})
+}
+
 // Targets 返回内置的 12 个固定目标（3 家运营商 × 北京 / 上海 / 广州 / 成都）及数据版本。
 func Targets() ([]Target, string) {
-	var f targetFile
-	if err := json.Unmarshal(targetsJSON, &f); err != nil {
-		panic("targets.json 损坏：" + err.Error())
-	}
-	return f.Targets, f.Version
+	loadTargets()
+	out := make([]Target, len(targetsCache))
+	copy(out, targetsCache)
+	return out, targetsVer
 }
 
 // FindTarget 按 id 找固定目标。
 func FindTarget(id string) (Target, bool) {
-	ts, _ := Targets()
-	for _, t := range ts {
+	loadTargets()
+	for _, t := range targetsCache {
 		if t.ID == id {
 			return t, true
 		}
 	}
 	return Target{}, false
+}
+
+// TargetCarrier 返回固定目标 id 所属运营商（telecom / unicom / mobile）；未知返回空串。
+func TargetCarrier(id string) string {
+	if t, ok := FindTarget(id); ok {
+		return t.Carrier
+	}
+	return ""
 }
 
 var reserved = func() []netip.Prefix {

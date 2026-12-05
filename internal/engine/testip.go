@@ -16,6 +16,7 @@ import (
 	"github.com/Marty-G1tHub/tracewing/internal/model"
 	"github.com/Marty-G1tHub/tracewing/internal/netx"
 	"github.com/Marty-G1tHub/tracewing/internal/ping"
+	"github.com/Marty-G1tHub/tracewing/internal/route"
 )
 
 // ParseTargets 把用户粘贴的文本拆成 IPv4 列表；非法/内网/保留地址进 rejected 并写明原因。
@@ -49,6 +50,7 @@ func RunTestIP(ctx context.Context, p *netx.Path, prm model.IPParams, ips []stri
 	var lk *lookup
 	if prm.Lookup {
 		lk = &lookup{c: lookupClient(p), cache: map[string]lkInfo{}}
+		defer lk.c.CloseIdleConnections()
 	}
 	for i, s := range ips {
 		if ctx.Err() != nil {
@@ -78,7 +80,7 @@ func RunTestIP(ctx context.Context, p *netx.Path, prm model.IPParams, ips []stri
 		if t.Jitter != nil {
 			t.Stability = judge.StabilityLabel(*t.Jitter)
 		}
-		if prm.Trace && pg.Name() != "tcp" && ctx.Err() == nil {
+		if prm.Trace && ping.HopCapable(pg) && ctx.Err() == nil {
 			sink.Status(fmt.Sprintf("测试 %s（%d/%d）：去程", s, i+1, len(ips)))
 			t.Hops, t.Reached = trace(ctx, pg, ip, prm.Hops)
 		}
@@ -86,12 +88,23 @@ func RunTestIP(ctx context.Context, p *netx.Path, prm model.IPParams, ips []stri
 			sink.Status(fmt.Sprintf("测试 %s（%d/%d）：归属查询", s, i+1, len(ips)))
 			info := lk.identity(ctx, s)
 			t.City, t.Region, t.Country, t.ASN, t.Holder = info.City, info.Region, info.Country, info.ASN, info.Holder
+			// 有界并发查逐跳公网 ASN（私网跳过，骨干段优先命中本地前缀表）
+			var wg sync.WaitGroup
+			sem := make(chan struct{}, 4)
 			for h := range t.Hops {
-				if t.Hops[h].IP != "" {
+				if t.Hops[h].IP == "" {
+					continue
+				}
+				wg.Add(1)
+				sem <- struct{}{}
+				go func(h int) {
+					defer wg.Done()
+					defer func() { <-sem }()
 					a := lk.asnOnly(ctx, t.Hops[h].IP)
 					t.Hops[h].ASN, t.Hops[h].Holder = a.ASN, a.Holder
-				}
+				}(h)
 			}
+			wg.Wait()
 		}
 		t.PathSum = PathSummary(t.Hops)
 		ts = append(ts, t)
@@ -197,6 +210,9 @@ func lookupClient(p *netx.Path) *http.Client {
 }
 
 func (l *lookup) getJSON(ctx context.Context, url string, v any) bool {
+	if l.c == nil {
+		return false
+	}
 	req, _ := http.NewRequestWithContext(ctx, "GET", url, nil)
 	req.Header.Set("User-Agent", "tracewing/1")
 	resp, err := l.c.Do(req)
@@ -212,6 +228,18 @@ func (l *lookup) getJSON(ctx context.Context, url string, v any) bool {
 }
 
 func (l *lookup) asnOnly(ctx context.Context, ip string) lkInfo {
+	parsed := net.ParseIP(ip)
+	if parsed == nil || !route.IsPublic(parsed) {
+		return lkInfo{} // 私网 / CGNAT / Fake-IP 跳绝不外发给第三方
+	}
+	// 优先命中内置离线前缀表（包含 BGP 未公告的 59.43.0.0/16）
+	tb := route.Default()
+	if route.Is59_43(parsed) {
+		return lkInfo{ASN: "AS4809", Holder: tb.Names[4809]}
+	}
+	if asn := tb.ASN(parsed); asn != 0 {
+		return lkInfo{ASN: fmt.Sprintf("AS%d", asn), Holder: tb.Names[asn]}
+	}
 	l.mu.Lock()
 	if v, ok := l.cache["a"+ip]; ok {
 		l.mu.Unlock()

@@ -4,9 +4,10 @@
 
 ## 尚未在真实环境复核的项
 
-1. `tracewing.exe` **尚未在真实 Windows 桌面环境运行验证**。目前只通过了交叉编译、`GOOS=windows go vet ./...`，以及在 Linux 上对内嵌前端做的无头测试（`internal/web/web_test.go` 等）。WebView2 启动、`--browser` 降级、非管理员 `IcmpSendEcho` 逐跳、高 DPI 与窄窗布局、历史记录读写、离线 `report.html`，都还没有实机验收记录。
-2. Linux agent 的 systemd 加固与安装脚本目前已在 Ubuntu 24.04 amd64 实机验证，**尚未**在 arm64 或非 systemd 发行版做生产实测。`install.sh` 在没有 systemd（或 `TRACEWING_PREFIX` 测试前缀模式）时只安装文件并打印手动运行命令，这条路径缺少生产环境记录。
-3. `tests/netns_route.sh` 验证的是模拟骨干网下的原始套接字 ICMP 与判定逻辑（`agent → r1(59.43.0.1) → r2(202.97.0.2) → r3(12 个目标)`），并断言 12 条回程的逐跳地址与判定。它**未覆盖**公网路由器上各种限速、过滤或丢弃 ICMP 超时报文的边界。真实公网上个别跳 / 个别目标无回应是常见现象，结论应降为「无法确定」而不是当成程序出错。
+1. `tracewing.exe` **尚未在真实 Windows 桌面环境运行验证**。目前只通过了交叉编译、`GOOS=windows go vet ./...`，以及在 Linux 上对内嵌前端做的无头测试（`internal/web/web_test.go` 等）。WebView2 启动、`--browser` 降级、非管理员 `IcmpSendEcho` 逐跳（含 `v0.2.0` 的 `n==0` TTL 超时兼容）、高 DPI 与窄窗布局、历史记录读写、离线 `report.html`，都还没有实机验收记录。
+2. `v0.2.0` 发版前的本地构建与测试收尾：`winres/winres.json` 已更新为 `0.2.0.0`，正式发版前需在本地运行 `go-winres make --in winres/winres.json --arch amd64,arm64` 刷新 `rsrc_windows_*.syso`，执行 `gofmt -l .`、`go vet ./... && GOOS=windows go vet ./... && go test -race ./...` 与 `sh tests/netns_route.sh`，再打 `v0.2.0` tag 并运行 `scripts/release.sh 0.2.0`。
+3. Linux agent 的 systemd 加固与安装脚本目前已在 Ubuntu 24.04 amd64 实机验证，**尚未**在 arm64 或非 systemd 发行版做生产实测。`install.sh` 在没有 systemd（或 `TRACEWING_PREFIX` 测试前缀模式）时只安装文件并打印手动运行命令，这条路径缺少生产环境记录。
+4. `tests/netns_route.sh` 验证的是模拟骨干网下的原始套接字 ICMP 与判定逻辑（`agent → r1(59.43.0.1) → r2(202.97.0.2) → r3(12 个目标)`），并断言 12 条回程的逐跳地址与判定。它**未覆盖**公网路由器上各种限速、过滤或丢弃 ICMP 超时报文的边界。真实公网上个别跳 / 个别目标无回应是常见现象，结论应降为「无法确定」而不是当成程序出错。
 
 ## 已知局限与后续候选方向
 

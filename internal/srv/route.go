@@ -35,8 +35,13 @@ func newGate() *routeGate {
 	return &routeGate{tokens: routeBurst, last: time.Now(), sem: make(chan struct{}, routeParallel)}
 }
 
-// take 取一个令牌与一个并发名额；失败返回 false 与原因。
+// take 先占并发名额再扣令牌，避免并发满返回 429 时白白消耗令牌桶；失败返回 nil 与原因。
 func (g *routeGate) take(now time.Time) (release func(), why string) {
+	select {
+	case g.sem <- struct{}{}:
+	default:
+		return nil, "同时进行的探测太多，稍后再试"
+	}
 	g.mu.Lock()
 	g.tokens += now.Sub(g.last).Seconds() * routePerMin / 60
 	if g.tokens > routeBurst {
@@ -45,16 +50,12 @@ func (g *routeGate) take(now time.Time) (release func(), why string) {
 	g.last = now
 	if g.tokens < 1 {
 		g.mu.Unlock()
+		<-g.sem
 		return nil, "请求太频繁，稍后再试"
 	}
 	g.tokens--
 	g.mu.Unlock()
-	select {
-	case g.sem <- struct{}{}:
-		return func() { <-g.sem }, ""
-	default:
-		return nil, "同时进行的探测太多，稍后再试"
-	}
+	return func() { <-g.sem }, ""
 }
 
 // RouteInfo 描述 agent 的回程探测能力。

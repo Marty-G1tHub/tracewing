@@ -75,7 +75,7 @@
       $('#net-a').textContent = '检查失败'; $('.netpill .dot').className = 'dot bad';
     }
   }
-  $('#recheck').onclick = checkEnv;
+  $('#recheck').onclick = () => { saveCfg(); checkEnv(); };
 
   // ---- 提交 ----
   function req(k) {
@@ -159,7 +159,10 @@
   }
 
   // ---- 结果 ----
-  const ACT = id => `<div class="res-act noprint"><button class="btn" data-open="${E(id)}">打开独立报告<span class="meta">可打印 / 存 PDF</span></button><span class="meta">记录保存在：${E((window.DATADIR || '') + '\\runs\\' + id)}</span></div>`;
+  const ACT = id => {
+    const sep = (window.APP_OS || '').startsWith('windows') ? '\\' : '/';
+    return `<div class="res-act noprint"><button class="btn" data-open="${E(id)}">打开独立报告<span class="meta">可打印 / 存 PDF</span></button><span class="meta">记录保存在：${E((window.DATADIR || '') + sep + 'runs' + sep + id)}</span></div>`;
+  };
   function bindAct(root) {
     root.querySelectorAll('[data-open]').forEach(b => b.onclick = () => api('/api/open-report', { id: b.dataset.open }).catch(e => showErr(e.message)));
   }
@@ -229,7 +232,7 @@
   // ---- 启动 ----
   (async () => {
     const i = await api('/api/info').catch(() => ({}));
-    window.DATADIR = i.data_dir; $('#ver').textContent = i.version ? 'v' + i.version : '';
+    window.DATADIR = i.data_dir; window.APP_OS = i.os || ''; $('#ver').textContent = i.version ? 'v' + i.version : '';
     mode = i.mode || 'browser';
     if (mode === 'window') $('#quit').classList.add('hide');
     if (i.notice) { $('#banner-t').textContent = i.notice; $('#banner').classList.remove('hide'); }

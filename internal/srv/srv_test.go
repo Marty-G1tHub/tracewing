@@ -93,7 +93,7 @@ func TestResources(t *testing.T) {
 }
 
 func TestUDP(t *testing.T) {
-	_, base, cancel := start(t, "secret")
+	s, base, cancel := start(t, "secret")
 	defer cancel()
 	c := &Client{Base: base, Token: "secret", HTTP: http.DefaultClient}
 	ctx := context.Background()
@@ -110,6 +110,50 @@ func TestUDP(t *testing.T) {
 			t.Fatalf("%s: %+v", dir, r)
 		}
 		t.Logf("%s: %+v", dir, r)
+	}
+
+	// 安全回归 1：hello 只回 21 字节包头，防止反射放大
+	uaddr, err := net.ResolveUDPAddr("udp4", strings.TrimPrefix(base, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	conn, err := net.DialUDP("udp4", nil, uaddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	bigHello := make([]byte, 1200)
+	putPkt(bigHello, typHello, 424242, 0, time.Now().UnixNano())
+	_, _ = conn.Write(bigHello)
+	conn.SetReadDeadline(time.Now().Add(time.Second))
+	rb := make([]byte, 2048)
+	n, err := conn.Read(rb)
+	if err != nil || n != udpHdr {
+		t.Fatalf("hello 应只回 %d 字节，得到 n=%d err=%v", udpHdr, n, err)
+	}
+
+	// 安全回归 2：伪造第三方 IP 登记的 UDP 会话不能被 /v1/udp/down 或 /v1/udp/stat 调用（403）
+	s.udp.mu.Lock()
+	s.udp.m[999999] = &sess{addr: &net.UDPAddr{IP: net.IPv4(203, 0, 113, 10), Port: 5555}, st: NewUStat(), seen: time.Now()}
+	s.udp.mu.Unlock()
+	if err := c.getJSON(ctx, "/v1/udp/down?sid=999999&mbps=10&secs=1", new(any)); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("跨 IP 的 udp/down 应返回 403，得到 %v", err)
+	}
+	if err := c.getJSON(ctx, "/v1/udp/stat?sid=999999", new(any)); err == nil || !strings.Contains(err.Error(), "403") {
+		t.Fatalf("跨 IP 的 udp/stat 应返回 403，得到 %v", err)
+	}
+
+	// 安全回归 3：会话表硬上限防 OOM
+	s.udp.mu.Lock()
+	now := time.Now()
+	for i := uint32(1); i <= maxUDPSessions+100; i++ {
+		s.udp.evictLocked(now)
+		s.udp.m[i+1000000] = &sess{st: NewUStat(), seen: now.Add(time.Duration(i) * time.Millisecond)}
+	}
+	sz := len(s.udp.m)
+	s.udp.mu.Unlock()
+	if sz > maxUDPSessions {
+		t.Fatalf("UDP 会话表超过硬上限：%d > %d", sz, maxUDPSessions)
 	}
 }
 

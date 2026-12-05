@@ -113,18 +113,18 @@ func openWindow(url string) bool {
 	wv.SetSize(int(minW*scale), int(minH*scale), webview2.HintMin)
 	closeWindowHook = wv.Destroy
 
-	// 标题栏与页面同色（Win11），并跟随系统深浅色；Win10 上这些属性被忽略，不影响功能。
+	// 标题栏与页面同色（Win11 COLORREF = 0x00BBGGRR），对应 app.css 的 --bg / --fg；Win10 自动忽略。
 	hwnd := uintptr(wv.Window())
 	if appsUseLightTheme() {
 		dwmSet(hwnd, dwmDarkMode, 0)
-		dwmSet(hwnd, dwmCaption, 0xF3EEEC)
-		dwmSet(hwnd, dwmBorder, 0xF3EEEC)
-		dwmSet(hwnd, dwmTextColor, 0x30231C)
+		dwmSet(hwnd, dwmCaption, 0xF8F3F2)   // #f2f3f8
+		dwmSet(hwnd, dwmBorder, 0xF8F3F2)    // #f2f3f8
+		dwmSet(hwnd, dwmTextColor, 0x261915) // #151926
 	} else {
 		dwmSet(hwnd, dwmDarkMode, 1)
-		dwmSet(hwnd, dwmCaption, 0x181412)
-		dwmSet(hwnd, dwmBorder, 0x181412)
-		dwmSet(hwnd, dwmTextColor, 0xEFE9E6)
+		dwmSet(hwnd, dwmCaption, 0x181311)   // #111318
+		dwmSet(hwnd, dwmBorder, 0x181311)    // #111318
+		dwmSet(hwnd, dwmTextColor, 0xF5EEEC) // #eceef5
 	}
 	wv.Navigate(url)
 	wv.Run()

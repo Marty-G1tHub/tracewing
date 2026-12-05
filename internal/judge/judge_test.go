@@ -127,21 +127,28 @@ func TestDiagnosePriority(t *testing.T) {
 	if d := Diagnose(DiagIn{Med: med(100, 20, 100, 100), Res: res3, Th: th}); d.Code != "LIKELY_SERVER_CPU_BOTTLENECK" {
 		t.Error(d.Code)
 	}
-	// 本地上行上限仅在设了 cap 时
+	// 本地上行上限仅在设了 cap 且反向/高峰无明显异常时触发
 	if d := Diagnose(DiagIn{Med: med(80, 80, 90, 90), Th: th}); d.Code == "EXPECTED_LOCAL_UPLINK_LIMIT" {
 		t.Error("no cap must not trigger")
 	}
 	if d := Diagnose(DiagIn{Med: med(40, 80, 45, 90), UploadCap: f(50), Th: th}); d.Code != "EXPECTED_LOCAL_UPLINK_LIMIT" {
 		t.Error(d.Code)
 	}
+	// 回归：正向达到本地上行上限时，不能掩盖反向单流受限或晚高峰拥塞
+	if d := Diagnose(DiagIn{Med: med(45, 15, 45, 120), UploadCap: f(50), Th: th}); d.Code != "LIKELY_REVERSE_SINGLE_FLOW_LIMITATION" {
+		t.Errorf("uplink cap must not mask reverse single-flow limitation, got %s", d.Code)
+	}
 	// 反向单流限制
 	if d := Diagnose(DiagIn{Med: med(100, 20, 100, 77), Th: th}); d.Code != "LIKELY_REVERSE_SINGLE_FLOW_LIMITATION" {
 		t.Error(d.Code)
 	}
-	// 线路拥塞：需要基线 + 高峰
+	// 线路拥塞：需要基线 + 高峰（即使正向吃满本地上行上限也不应被掩盖）
 	b := &model.Baseline{N: 3, Median: map[string]float64{"fwd1": 100, "rev1": 100, "fwd4": 200, "rev4": 200}}
 	if d := Diagnose(DiagIn{Med: med(50, 60, 90, 100), Period: "peak", Baseline: b, Th: th}); d.Code != "LIKELY_LINE_CONGESTION" {
 		t.Error(d.Code)
+	}
+	if d := Diagnose(DiagIn{Med: med(45, 50, 45, 100), UploadCap: f(50), Period: "peak", Baseline: b, Th: th}); d.Code != "LIKELY_LINE_CONGESTION" {
+		t.Errorf("uplink cap must not mask peak congestion, got %s", d.Code)
 	}
 	if d := Diagnose(DiagIn{Med: med(50, 60, 90, 100), Period: "normal", Baseline: b, Th: th}); d.Code == "LIKELY_LINE_CONGESTION" {
 		t.Error("only peak")

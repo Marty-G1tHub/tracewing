@@ -2,10 +2,11 @@ package srv
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"io"
-	"math/rand"
 	"net"
 	"net/http"
 	"net/url"
@@ -218,6 +219,12 @@ func TCPConnectTo(ctx context.Context, hostport string, n int, interval time.Dur
 	return e
 }
 
+func randSID() uint32 {
+	var b [4]byte
+	_, _ = rand.Read(b[:])
+	return binary.BigEndian.Uint32(b[:])
+}
+
 // UDP 测试：dir=up（本机→服务器）或 down。UDP 不经 HTTP/SOCKS 代理，只走系统路由。
 func (c *Client) UDP(ctx context.Context, dir string, mbps float64, secs int) model.UDPResult {
 	res := model.UDPResult{Dir: dir, TargetMbps: mbps}
@@ -233,7 +240,7 @@ func (c *Client) UDP(ctx context.Context, dir string, mbps float64, secs int) mo
 		return res
 	}
 	defer conn.Close()
-	sid := rand.Uint32()
+	sid := randSID()
 	const size = 1200
 	// hello：登记地址并确认 UDP 能通
 	hb := make([]byte, size)

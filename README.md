@@ -4,7 +4,7 @@ Tracewing 是一个用于检测 VPS 与中国大陆之间实际线路的桌面�
 
 ## 1. 定位与核心机制
 
-VPS 商家标注的 CN2 GIA / GT、AS9929、AS4837、CMIN2 等线路无法自证，Tracewing 用逐跳证据来判断：客户端探测去程，VPS 上的 agent（同一个二进制的 `--server` 模式）探测到 12 个固定国内目标和调用方出口 IP 的回程，只回传原始跳数据。客户端用内置离线前缀表 `internal/route/prefixes.json`（来自 RIPEstat，另补 `59.43.0.0/16`）做最长前缀匹配，按骨干 ASN 出现的先后顺序给出判定。测速部分用多条并发 TCP 连接跑 HTTP 下载 / 上传，只统计预热后的稳态窗口并多轮取中位；配合 agent 时还测 9527 端口的 TCP / UDP 吞吐、UDP 丢包乱序和服务器 CPU steal / 内存。
+VPS 商家标注的 CN2 GIA / GT、AS9929、AS4837、CMIN2、CTGNet 等线路无法自证，Tracewing 用逐跳证据来判断：客户端探测去程，VPS 上的 agent（同一个二进制的 `--server` 模式）探测到 12 个固定国内目标和调用方出口 IP 的回程，只回传原始跳数据。客户端用内置离线前缀表 `internal/route/prefixes.json`（来自 RIPEstat，另补 `59.43.0.0/16`）做最长前缀匹配，结合方向语义（去程 / 回程）、核心骨干段粒度（`59.43` / `202.97` / `219.158`）与目标运营商上下文给出判定。测速部分用多条并发 TCP 连接跑 HTTP 下载 / 上传，只统计预热后的稳态窗口并多轮取中位；配合 agent 时还测 9527 端口的 TCP / UDP 吞吐、UDP 丢包乱序和分段采样的服务器 CPU steal / 内存。
 
 ## 2. 数据流向
 
@@ -13,21 +13,21 @@ Windows 客户端 tracewing.exe
   WebView2 窗口（无运行时则用默认浏览器）
     └─ 本机网页界面 http://127.0.0.1:<随机端口>   一次性密钥 Cookie + Host 校验
          ├─ 宽带测速：公共端点 / endpoints.json ──HTTP 多连接──▶ 吞吐中位、延迟
-         ├─ 测试IP：  目标 IPv4 ──ICMP / TCP 往返 + 可选逐跳 + 可选归属查询（RIPEstat / ipinfo.io）──▶ 时延、丢包、AS 路径
+         ├─ 测试IP：  目标 IPv4 ──ICMP / TCP 往返 + 可选逐跳 + 可选归属查询（离线表优先，其余查 RIPEstat / ipinfo.io，跳过私网）──▶ 时延、丢包、AS 路径
          ├─ VPS测速： agent | 自有 URL | 公共端点 ──正/反向 × 1/4 流 + UDP + echo──▶ 吞吐、时延、启发式诊断
          └─ 线路检测：
               去程：本机 ──ICMP 逐跳──▶ VPS IP
               回程：GET /v1/challenge ─▶ nonce
                     Authorization: TW <nonce> HMAC-SHA256(token, "p|"+nonce)
                     GET /v1/route/targets、/v1/route/trace?target=<id>|client
-                    agent ──ICMP 逐跳（CAP_NET_RAW）──▶ 12 个固定目标 + 调用方出口 IP
+                    agent ──ICMP 逐跳（CAP_NET_RAW，共享单 raw socket + 到达早停）──▶ 12 个固定目标 + 调用方出口 IP
                     agent ──原始跳数据──▶ 客户端
-              客户端：跳 IP ─▶ prefixes.json 最长前缀匹配 ─▶ ASN 序列 ─▶ 判定 + 证据 + 置信度（sure / mixed / unknown）
+              客户端：跳 IP ─▶ prefixes.json 最长前缀匹配 ─▶ 方向/骨干粒度分析 ─▶ 判定 + 证据 + 置信度（sure / mixed / unknown）
   结果 ──▶ 数据目录/runs/<id>/summary.json + report.html，索引追加到 history.jsonl
 
 Linux VPS agent：tracewing --server --port 9527（systemd，非特权用户，仅 CAP_NET_RAW）
   TCP 9527：/v1/challenge /v1/info /v1/down /v1/up /v1/echo /v1/res /v1/udp/* /v1/route/*
-  UDP 9527：UDP 吞吐测试报文
+  UDP 9527：UDP 吞吐测试报文（同源 IP 校验、21B hello 回包、会话数硬上限）
 
 无界面：tracewing --route-check HOST:9527 [--json] ──▶ stdout 文本或 JSON，退出码 0 / 1 / 2
 ```
@@ -36,6 +36,7 @@ Linux VPS agent：tracewing --server --port 9527（systemd，非特权用户，�
 
 ```text
 main.go                 解析命令行参数，分发到界面 / --server / --route-check；不含测量逻辑
+signals_*.go            跨平台优雅退出信号（Unix 含 SIGTERM，Windows 为 SIGINT）
 cli.go                  执行 --route-check 并打印文本或 JSON、决定退出码；不写数据目录
 window_windows.go       创建 WebView2 窗口并跑消息循环；不处理业务请求
 console_windows.go      附着父控制台、弹提示框；只在 Windows 编译
@@ -46,7 +47,7 @@ internal/
   judge/                把测量结果算成统计值与诊断（纯函数）；不访问网络和磁盘
   route/                做逐跳探测、加载前缀表与 12 个固定目标、判定线路类型；不发起 HTTP 请求
   srv/                  实现 agent 服务端、HMAC 鉴权、UDP 测试与对应客户端；不做判定，不接受任意探测地址
-  ping/                 发 ICMP 往返与逐跳（Windows IcmpSendEcho，Linux 原始 / 非特权套接字）及 TCP 握手兜底；不解析 ASN
+  ping/                 发 ICMP 往返与逐跳（Windows IcmpSendEcho，Linux 共享 raw / 非特权套接字）及 TCP 握手兜底；不解析 ASN
   netx/                 决定流量出口（系统代理 / 直连 / 自定义代理）、构造 HTTP 客户端、分类 IP；不测速
   probe/                只读探测系统代理、TUN、Fake-IP、出口 IP；不修改任何系统设置
   store/                选定数据目录，读写 runs/、history.jsonl、config.json；不调用网络
@@ -81,7 +82,7 @@ tracewing.exe --data D:\tw       :: 指定数据目录
 
 ```sh
 # VPS（Linux amd64 / arm64，systemd，root）：安装 agent，令牌只打印一次
-curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/install.sh | sudo sh
+curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.2.0/install.sh | sudo sh
 # 云防火墙放行 TCP+UDP 9527；卸载：sudo sh install.sh uninstall
 ```
 

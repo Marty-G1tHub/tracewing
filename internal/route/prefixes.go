@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net"
 	"net/netip"
+	"sync"
 )
 
 //go:embed prefixes.json
@@ -24,17 +25,20 @@ type prefixFile struct {
 	Prefixes [][2]any          `json:"prefixes"`
 }
 
-var defaultTable *PrefixTable
+var (
+	defaultOnce  sync.Once
+	defaultTable *PrefixTable
+)
 
-// Default 返回内置前缀表。
+// Default 返回内置前缀表（并发安全，只解析一次）。
 func Default() *PrefixTable {
-	if defaultTable == nil {
+	defaultOnce.Do(func() {
 		t, err := LoadTable(prefixesJSON)
 		if err != nil {
 			panic("prefixes.json 损坏：" + err.Error())
 		}
 		defaultTable = t
-	}
+	})
 	return defaultTable
 }
 
@@ -97,4 +101,16 @@ func (t *PrefixTable) ASN(ip net.IP) int {
 func Is59_43(ip net.IP) bool {
 	v := ip.To4()
 	return v != nil && v[0] == 59 && v[1] == 43
+}
+
+// Is202_97 判断是否在电信 163 国际/省际核心骨干段 202.97.0.0/16（区别于普通 AS4134 省网接入段）。
+func Is202_97(ip net.IP) bool {
+	v := ip.To4()
+	return v != nil && v[0] == 202 && v[1] == 97
+}
+
+// Is219_158 判断是否在联通 169 国际/省际核心骨干段 219.158.0.0/16（区别于普通 AS4837 省网接入段）。
+func Is219_158(ip net.IP) bool {
+	v := ip.To4()
+	return v != nil && v[0] == 219 && v[1] == 158
 }

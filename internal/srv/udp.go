@@ -13,9 +13,13 @@ import (
 
 // UDP 报文：magic"STUD"(4) type(1) sid(4) seq(4) sendNs(8) + 填充。
 const (
-	udpHdr   = 21
-	typHello = 1
-	typData  = 2
+	udpHdr         = 21
+	typHello       = 1
+	typData        = 2
+	maxUDPSessions = 256
+	udpSessionTTL  = 10 * time.Minute
+	maxUDPMbps     = 2000
+	maxUDPSecs     = 30
 )
 
 var magic = [4]byte{'S', 'T', 'U', 'D'}
@@ -85,12 +89,45 @@ type sess struct {
 }
 
 type udpServer struct {
-	c  *net.UDPConn
-	mu sync.Mutex
-	m  map[uint32]*sess
+	c       *net.UDPConn
+	mu      sync.Mutex
+	m       map[uint32]*sess
+	downSem chan struct{}
 }
 
-func newUDPServer(c *net.UDPConn) *udpServer { return &udpServer{c: c, m: map[uint32]*sess{}} }
+func newUDPServer(c *net.UDPConn) *udpServer {
+	return &udpServer{
+		c:       c,
+		m:       map[uint32]*sess{},
+		downSem: make(chan struct{}, 1),
+	}
+}
+
+// evictLocked 在持锁状态下确保会话表不超过硬上限（防未鉴权 UDP 泛洪 OOM）。
+func (u *udpServer) evictLocked(now time.Time) {
+	if len(u.m) < maxUDPSessions {
+		return
+	}
+	for k, v := range u.m {
+		if now.Sub(v.seen) > udpSessionTTL {
+			delete(u.m, k)
+		}
+	}
+	for len(u.m) >= maxUDPSessions {
+		var oldestK uint32
+		var oldestT time.Time
+		first := true
+		for k, v := range u.m {
+			if first || v.seen.Before(oldestT) {
+				oldestK, oldestT, first = k, v.seen, false
+			}
+		}
+		if first {
+			break
+		}
+		delete(u.m, oldestK)
+	}
+}
 
 func (u *udpServer) loop() {
 	buf := make([]byte, 2048)
@@ -107,13 +144,7 @@ func (u *udpServer) loop() {
 		u.mu.Lock()
 		s := u.m[sid]
 		if s == nil {
-			if len(u.m) > 256 { // 清理陈旧会话
-				for k, v := range u.m {
-					if now.Sub(v.seen) > 10*time.Minute {
-						delete(u.m, k)
-					}
-				}
-			}
+			u.evictLocked(now)
 			s = &sess{st: NewUStat()}
 			u.m[sid] = s
 		}
@@ -123,9 +154,24 @@ func (u *udpServer) loop() {
 		}
 		u.mu.Unlock()
 		if typ == typHello {
-			_, _ = u.c.WriteToUDP(buf[:n], from)
+			// 只回显 21 字节固定包头，防止被当成大包盲反射器（与旧版客户端完全兼容）
+			_, _ = u.c.WriteToUDP(buf[:udpHdr], from)
 		}
 	}
+}
+
+// sameRemoteIP 校验 UDP 会话的登记地址与当前已鉴权 HTTP 请求的 TCP 来源 IP 一致，
+// 防止即使令牌泄露也无法被驱使向第三方 IP 发射 UDP 流量。
+func sameRemoteIP(r *http.Request, addr *net.UDPAddr) bool {
+	if addr == nil || addr.IP == nil {
+		return false
+	}
+	host, _, err := net.SplitHostPort(r.RemoteAddr)
+	if err != nil {
+		return false
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && addr.IP.Equal(ip)
 }
 
 func (s *Server) udpStat(w http.ResponseWriter, r *http.Request) {
@@ -136,8 +182,10 @@ func (s *Server) udpStat(w http.ResponseWriter, r *http.Request) {
 	sid, _ := strconv.ParseUint(r.URL.Query().Get("sid"), 10, 32)
 	u.mu.Lock()
 	ss := u.m[uint32(sid)]
+	var addr *net.UDPAddr
 	var out map[string]any
 	if ss != nil {
+		addr = ss.addr
 		out = map[string]any{"recv": ss.st.Recv, "bytes": ss.st.Bytes, "reordered": ss.st.Reordered, "jitter_ms": ss.st.Jitter, "mbps": ss.st.Mbps()}
 	}
 	u.mu.Unlock()
@@ -145,10 +193,14 @@ func (s *Server) udpStat(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no such session (没收到任何 UDP 包：UDP 被防火墙/NAT 拦了？)", http.StatusNotFound)
 		return
 	}
+	if !sameRemoteIP(r, addr) {
+		http.Error(w, "UDP 来源地址与 HTTP 请求来源不一致（若经代理访问服务端会触发此保护）", http.StatusForbidden)
+		return
+	}
 	js(w, out)
 }
 
-// udpDown：服务端按目标速率向已“打洞”的客户端地址发 UDP。
+// udpDown：服务端按目标速率向已“打洞”且与当前 HTTP 同源 IP 的客户端地址发 UDP。
 func (s *Server) udpDown(w http.ResponseWriter, r *http.Request) {
 	u := s.udpOrErr(w)
 	if u == nil {
@@ -162,18 +214,34 @@ func (s *Server) udpDown(w http.ResponseWriter, r *http.Request) {
 	if size < udpHdr || size > 1472 {
 		size = 1200
 	}
-	if mbps <= 0 || mbps > 10000 || secs <= 0 || secs > 60 {
-		http.Error(w, "bad params", 400)
+	if mbps <= 0 || mbps > maxUDPMbps || secs <= 0 || secs > maxUDPSecs {
+		http.Error(w, "bad params", http.StatusBadRequest)
 		return
 	}
 	u.mu.Lock()
 	ss := u.m[uint32(sid)]
+	var dst *net.UDPAddr
+	if ss != nil {
+		dst = ss.addr
+	}
 	u.mu.Unlock()
-	if ss == nil || ss.addr == nil {
+	if dst == nil {
 		http.Error(w, "客户端 UDP 地址未登记（hello 没到服务端）", http.StatusNotFound)
 		return
 	}
-	sent := Blast(r.Context(), func(b []byte) { _, _ = u.c.WriteToUDP(b, ss.addr) }, uint32(sid), mbps, time.Duration(secs*float64(time.Second)), size)
+	if !sameRemoteIP(r, dst) {
+		http.Error(w, "UDP 来源地址与 HTTP 请求来源不一致（防止被滥用向第三方发包）", http.StatusForbidden)
+		return
+	}
+	select {
+	case u.downSem <- struct{}{}:
+		defer func() { <-u.downSem }()
+	default:
+		w.Header().Set("Retry-After", "5")
+		http.Error(w, "同时进行的 UDP 下行测速太多，稍后再试", http.StatusTooManyRequests)
+		return
+	}
+	sent := Blast(r.Context(), func(b []byte) { _, _ = u.c.WriteToUDP(b, dst) }, uint32(sid), mbps, time.Duration(secs*float64(time.Second)), size)
 	js(w, map[string]int{"sent": sent})
 }
 

@@ -5,12 +5,12 @@ Linux（amd64 / arm64）、systemd、root、curl 或 wget、sha256sum。内存�
 
 ## 安装
 ```sh
-curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/install.sh | sudo sh
+curl -fsSL https://github.com/Marty-G1tHub/tracewing/releases/download/v0.2.0/install.sh | sudo sh
 # 或先下载检查再运行：
-curl -fsSLO https://github.com/Marty-G1tHub/tracewing/releases/download/v0.1.0/install.sh
+curl -fsSLO https://github.com/Marty-G1tHub/tracewing/releases/download/v0.2.0/install.sh
 less install.sh && sudo sh install.sh
 ```
-可选：`--port 9527`、`--bind 127.0.0.1`（配合 SSH 隧道 / 反向代理）、`--no-route`（只当测速服务端）、`--rotate-token`。环境变量 `TRACEWING_VERSION`、`TRACEWING_BASE_URL`（镜像或自建发布目录，需包含 `tracewing-linux-<arch>` 与 `SHA256SUMS`）。
+可选：`--port 9527`、`--bind 127.0.0.1`（仅支持 IPv4，可配合 SSH 隧道 / 反向代理）、`--no-route`（只当测速服务端）、`--rotate-token`。环境变量 `TRACEWING_VERSION`、`TRACEWING_BASE_URL`（镜像或自建发布目录，需包含 `tracewing-linux-<arch>` 与 `SHA256SUMS`）。
 
 ## 脚本做的事
 1. 下载 `tracewing-linux-<arch>` 与 `SHA256SUMS`，校验 sha256，再试运行 `--version`；
@@ -20,7 +20,7 @@ less install.sh && sudo sh install.sh
 不会修改防火墙、sshd、系统包。
 
 ## 放行端口
-放行 TCP 与 UDP 的 9527（UDP 用于测速里的 UDP 项；只做线路检测可以只放 TCP）。家宽 IP 常会变，对公网开放也可以接受：认证是 HMAC 挑战应答，令牌从不在网络上发送，agent 只能探测固定目标且有限速。但传输是明文 HTTP，**能按来源 IP 限制就更好**。
+放行 TCP 与 UDP 的 9527（UDP 用于测速里的 UDP 项；只做线路检测可以只放 TCP）。家宽 IP 常会变，对公网开放也可以接受：认证是 HMAC 挑战应答，令牌从不在网络上发送，agent 只能探测固定目标且有限速，UDP 测速强制同源 IP 校验。但传输是明文 HTTP，**能按来源 IP 限制就更好**。
 
 ## 没有 root 时
 可以直接运行二进制：`TRACEWING_TOKEN=自定令牌 ./tracewing --server --port 9527`。没有 `CAP_NET_RAW` 时 agent 只能做非逐跳 ICMP，回程接口会返回 501，客户端会明确提示（不会假装成功）。可用 `sudo setcap cap_net_raw+ep ./tracewing` 授权。

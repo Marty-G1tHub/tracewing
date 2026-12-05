@@ -1,3 +1,5 @@
+//go:build linux
+
 package ping
 
 import (
@@ -39,6 +41,9 @@ func TestParseRawReply(t *testing.T) {
 	}
 	if _, ok := parseRawReply(ipHdr(1, te), 8, 9); ok {
 		t.Error("别人的探测不应匹配")
+	}
+	if k, sq, ok := parseRawPacket(ipHdr(1, te), 7); !ok || k != Expired || sq != 9 {
+		t.Errorf("parseRawPacket: k=%v sq=%d ok=%v", k, sq, ok)
 	}
 	// 截断 / 垃圾输入不 panic
 	for _, b := range [][]byte{nil, {1, 2, 3}, ipHdr(1, nil), ipHdr(1, echo(11, 0, 0))} {

@@ -4,9 +4,11 @@ package route
 
 import (
 	"context"
+	"math"
 	"net"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/Marty-G1tHub/tracewing/internal/ping"
@@ -53,25 +55,47 @@ func (o *Options) fill() {
 	}
 }
 
-// Run 对 dst 做逐跳探测。各 TTL 并发探测以缩短总耗时，最后按 TTL 排序，并在目标首次回应处截断。
+// Run 对 dst 做逐跳探测。各 TTL 并发探测以缩短总耗时，一旦到达目标即早停后续更远 TTL，
+// 最后按 TTL 排序并在目标首次回应处截断。
 func Run(ctx context.Context, p ping.Pinger, dst net.IP, opt Options) Trace {
 	opt.fill()
 	tr := Trace{Target: dst.String(), Method: p.Name()}
 	hops := make([]Hop, opt.MaxTTL)
+	for i := range hops {
+		hops[i].TTL = i + 1
+	}
 	reachedAt := make([]bool, opt.MaxTTL)
+	var minReached atomic.Int32
+	minReached.Store(math.MaxInt32)
+
 	sem := make(chan struct{}, opt.Parallel)
 	var wg sync.WaitGroup
+loop:
 	for i := 0; i < opt.MaxTTL; i++ {
+		ttl := i + 1
+		if ctx.Err() != nil || int32(ttl) > minReached.Load() {
+			break
+		}
+		select {
+		case sem <- struct{}{}:
+		case <-ctx.Done():
+			break loop
+		}
+		if int32(ttl) > minReached.Load() {
+			<-sem
+			break
+		}
 		wg.Add(1)
-		sem <- struct{}{}
-		go func(i int) {
+		go func(i, ttl int) {
 			defer wg.Done()
 			defer func() { <-sem }()
-			ttl := i + 1
+			if int32(ttl) > minReached.Load() {
+				return
+			}
 			h := Hop{TTL: ttl}
 			counts := map[string]int{}
 			for k := 0; k < opt.Probes; k++ {
-				if ctx.Err() != nil {
+				if ctx.Err() != nil || int32(ttl) > minReached.Load() {
 					break
 				}
 				h.Sent++
@@ -88,6 +112,12 @@ func Run(ctx context.Context, p ping.Pinger, dst net.IP, opt Options) Trace {
 					}
 					if r.Kind == ping.Echo {
 						reachedAt[i] = true
+						for {
+							cur := minReached.Load()
+							if int32(ttl) >= cur || minReached.CompareAndSwap(cur, int32(ttl)) {
+								break
+							}
+						}
 					}
 				}
 			}
@@ -99,7 +129,7 @@ func Run(ctx context.Context, p ping.Pinger, dst net.IP, opt Options) Trace {
 			}
 			h.IP = best
 			hops[i] = h
-		}(i)
+		}(i, ttl)
 	}
 	wg.Wait()
 	end := len(hops)
